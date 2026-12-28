@@ -26,3 +26,9 @@ The file that was opened stays as it is: saving asks for a new name first.
 
 ## Tests
 `cargo test`. To try real files: `HEXAPDF_FILES=list.txt cargo test --test real -- --ignored --nocapture`.
+
+## Licence
+
+HexaPDF is free and open source under the [BSD Zero Clause License](LICENSE): use it, change it, share it or sell it, for any
+purpose. Naming the author is welcome, but not needed. Libraries and fonts by other people keep their own licences, which are
+in [THIRD-PARTY.txt](THIRD-PARTY.txt); pass that file on with the app.
