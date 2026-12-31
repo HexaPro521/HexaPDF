@@ -25,7 +25,7 @@ The file that was opened stays as it is: saving asks for a new name first.
 - Text on a blacked out page can no longer be searched or copied.
 - A digital signature in a file is no longer valid once the file is changed. Signing here puts a drawing on the page.
 - Files with a password open with it, and are saved without one.
-- Work that was not saved is lost if the program crashes.
+- Unsaved work is offered again after a crash, except from files with a password: nothing of those is stored.
 
 ## Tests
 `cargo test`. To try real files: `HEXAPDF_FILES=list.txt cargo test --test real -- --ignored --nocapture`.

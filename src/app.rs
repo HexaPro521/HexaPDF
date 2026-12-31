@@ -3,6 +3,11 @@
 use crate::forms::{Ask, Field, Fills, OFF};
 use crate::mark::{Kind, LINE, Mark, P, Picture, turned, turned_size, unturned, width};
 use crate::pdf::{self, OpenError, Page, Source};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::recovery::Recovery;
+#[cfg(target_arch = "wasm32")]
+use crate::web::Recovery;
+use crate::work;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -67,6 +72,8 @@ pub enum Dialog {
     Sign { lines: Vec<Vec<P>>, keep: bool },
     Split(usize),
     Words(Words),
+    /// Work that a crash left behind.
+    Recover(Vec<PathBuf>),
     Help,
 }
 
@@ -143,12 +150,60 @@ pub struct App {
     pub quit: bool,
     pub graphics: String,
     pub pick: Option<For>,
+    pub recovery: Option<Recovery>,
 }
 
 impl App {
     pub fn new(dir: Option<PathBuf>) -> App {
         let settings: Settings = dir.as_ref().and_then(|d| std::fs::read(d.join("settings.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        App { stored: settings.clone(), settings, dir, ..Default::default() }
+        #[allow(unused_mut)]
+        let mut app = App { stored: settings.clone(), settings, dir, ..Default::default() };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(d) = app.dir.as_ref().map(|d| d.join("recovery")) {
+            let left = Recovery::orphans(&d);
+            if !left.is_empty() {
+                app.dialog = Dialog::Recover(left);
+            }
+            app.recovery = Recovery::new(&d);
+        }
+        app
+    }
+    /// Stores unsaved work from time to time. Large files less often.
+    pub fn autosave(&mut self) {
+        let (dirty, now) = (self.dirty(), self.now);
+        let safe = !self.pages.iter().any(|p| self.sources[p.source].locked);
+        let Some(r) = &mut self.recovery else { return };
+        if !dirty || !safe {
+            if !r.pages.is_empty() {
+                r.clear();
+                r.pages.clear();
+            }
+            return;
+        }
+        let size: usize = self.sources.iter().map(|s| s.bytes.len() >> 20).sum();
+        if r.pages == self.pages || now - r.at < 20.0 + size as f64 {
+            return;
+        }
+        r.at = now;
+        if work::write(&self.path, &self.sources, &self.pages).is_some_and(|b| r.store(&b)) {
+            r.pages = self.pages.clone();
+        }
+    }
+    pub fn recover(&mut self, file: &Path) {
+        self.dialog = Dialog::None;
+        match Recovery::read(file).ok().and_then(|b| work::read(&b)) {
+            Some(w) => {
+                self.renew();
+                (self.path, self.sources, self.prev, self.pages) = (w.path, w.sources, w.pages.clone(), w.pages);
+                self.say("This is your work from before. Save it to keep it.");
+                Recovery::discard(file);
+            }
+            None => self.error("This work cannot be recovered: what was stored is damaged."),
+        }
+    }
+    /// Closes the document. The rest of the app stays as it is.
+    fn renew(&mut self) {
+        *self = App { settings: self.settings.clone(), stored: self.stored.clone(), dir: self.dir.clone(), now: self.now, graphics: std::mem::take(&mut self.graphics), recovery: self.recovery.take(), ..Default::default() };
     }
     pub fn animated(&self) -> bool {
         self.settings.motion.unwrap_or(!crate::motion::reduced())
@@ -293,7 +348,7 @@ impl App {
     fn include(&mut self, p: &Path, s: Source, what: For) {
         let fresh = what == For::Open;
         if fresh {
-            *self = App { settings: self.settings.clone(), stored: self.stored.clone(), dir: self.dir.clone(), now: self.now, graphics: std::mem::take(&mut self.graphics), ..Default::default() };
+            self.renew();
             self.path = Some(p.into());
         } else if self.path.is_none() {
             self.path = Some(p.into());
@@ -669,7 +724,7 @@ pub fn file_name(p: &Path) -> String {
     p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string()
 }
 /// Writes next to the place first, so that a failure leaves the old file whole.
-fn write_file(p: &Path, b: &[u8]) -> Result<(), String> {
+pub fn write_file(p: &Path, b: &[u8]) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::save_file(&file_name(p), b);

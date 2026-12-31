@@ -8,3 +8,6 @@ pub mod pdf;
 pub mod ui;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recovery;
+pub mod work;

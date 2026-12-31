@@ -435,3 +435,67 @@ fn numbers_and_words_on_all_pages() {
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert!(app(&mut h).pages.iter().all(|p| p.marks.is_empty()));
 }
+/// After a crash the pages, marks, pictures and turns are there again, and a saved file leaves nothing behind.
+#[test]
+fn work_survives_a_crash() {
+    use hexapdf::recovery::Recovery;
+    let d = dir("crash");
+    let open = |data: &Path| {
+        let data = data.to_path_buf();
+        let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1000.0, 700.0)).wgpu().build_eframe(move |cc| {
+            let mut app = App::new(Some(data));
+            app.settings.motion = Some(false);
+            Gui::new(cc, app)
+        });
+        h.run_steps(3);
+        h
+    };
+    let kept = d.join("recovery");
+    let files = || std::fs::read_dir(&kept).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "work")).count();
+    let letter = d.join("letter.pdf");
+    std::fs::write(&letter, sample(&["one", "two"])).unwrap();
+    let mut h = open(&d);
+    app(&mut h).read(&letter, For::Open);
+    settle(&mut h);
+    let a = app(&mut h);
+    a.pages.remove(0);
+    a.pages[0].turn = 1;
+    a.words(&hexapdf::app::Words::across());
+    a.view = Some(View::Edit);
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 200, 30, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    a.take(Path::new("green.png"), std::sync::Arc::new(png.into_inner()), For::Picture, "");
+    assert_eq!(a.pages[0].marks.len(), 2);
+    a.now = 100.0;
+    a.commit();
+    a.autosave();
+    let before = (a.pages.clone(), a.path.clone());
+    assert_eq!(files(), 1);
+    // A crash: nothing is tidied up, and the lock is gone with the program.
+    let r = app(&mut h).recovery.take().unwrap();
+    let copy = std::fs::read(&r.file).unwrap();
+    let left = kept.join("1-1.work");
+    drop(r);
+    drop(h);
+    std::fs::write(&left, copy).unwrap();
+    std::fs::write(left.with_extension("lock"), "").unwrap();
+
+    let mut h = open(&d);
+    assert_eq!(app(&mut h).dialog, Dialog::Recover(vec![left.clone()]));
+    shot(&mut h, "recover");
+    press(&mut h, "Recover");
+    settle(&mut h);
+    let a = app(&mut h);
+    assert_eq!((a.pages.clone(), a.path.clone()), before);
+    assert!(a.dirty() && !left.exists());
+    let new = hexapdf::mark::fresh();
+    assert!(a.pages.iter().all(|p| p.id < new && p.marks.iter().all(|m| m.id < new)));
+    a.now = 200.0;
+    a.autosave();
+    assert_eq!(files(), 1);
+    assert!(a.save_to(&d.join("done.pdf")));
+    a.autosave();
+    assert_eq!(files(), 0);
+    assert!(hexapdf::work::read(b"HexaPDF work 1\nnonsense").is_none());
+    let _ = Recovery::time(&left);
+}

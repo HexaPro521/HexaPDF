@@ -26,9 +26,13 @@ impl PartialEq for Picture {
 
 /// A number that was not used before.
 pub fn fresh() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
+/// Work from another session brings its numbers with it. New ones come after them.
+pub fn after(last: u64) {
+    NEXT.fetch_max(last + 1, Ordering::Relaxed);
+}
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {

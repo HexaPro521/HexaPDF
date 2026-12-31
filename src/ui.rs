@@ -1,5 +1,9 @@
 //! The window: all pages next to each other, or one page to put something on.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::recovery::Recovery;
+#[cfg(target_arch = "wasm32")]
+use crate::web::Recovery;
 use crate::app::{App, Dialog, Words, For, INKS, Next, SHADES, Tool, View, count};
 use crate::forms::Ask;
 use crate::draw::{Drawer, Key as Pic};
@@ -210,6 +214,10 @@ impl Gui {
         crate::web::can_go_back(app.dialog != Dialog::None || app.view() == View::Edit || !app.chosen.is_empty() || egui::Popup::is_any_open(&ctx));
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused() {
             app.commit();
+            app.autosave();
+        }
+        if app.dirty() && app.recovery.is_some() {
+            ctx.request_repaint_after_secs(5.0);
         }
         app.store_settings();
         #[cfg(target_arch = "wasm32")]
@@ -1044,6 +1052,35 @@ impl Gui {
                         }
                         close = ui.button("Cancel").clicked();
                     });
+                }
+                Dialog::Recover(files) => {
+                    ui.heading("Unsaved work was found");
+                    ui.label("HexaPDF did not close normally. You can go on where you stopped.");
+                    ui.add_space(8.0);
+                    let mut done = None;
+                    for (i, f) in files.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if primary(ui, &PDF, "Recover").clicked() {
+                                done = Some((i, true));
+                            }
+                            if ui.button("Delete").clicked() {
+                                done = Some((i, false));
+                            }
+                            ui.label(Recovery::time(f).unwrap_or_default());
+                        });
+                    }
+                    ui.add_space(8.0);
+                    // What is left is offered again at the next start.
+                    close = ui.button("Later").clicked();
+                    if let Some((i, wanted)) = done {
+                        let f = files.remove(i);
+                        if wanted {
+                            app.recover(&f);
+                        } else {
+                            Recovery::discard(&f);
+                            app.dialog = if files.is_empty() { Dialog::None } else { Dialog::Recover(files.clone()) };
+                        }
+                    }
                 }
                 Dialog::Password { path, bytes, what, text, wrong } => {
                     ui.heading("Password");

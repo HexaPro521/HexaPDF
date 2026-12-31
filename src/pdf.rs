@@ -21,6 +21,8 @@ pub struct Source {
     pub sizes: Vec<P>,
     /// What can be filled in.
     pub fields: Vec<Field>,
+    /// It had a password. It is never stored without one behind the user's back.
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +67,8 @@ impl Source {
             return Err(other("There are no pages in it."));
         }
         let mut bytes = bytes;
-        if doc.was_encrypted() {
+        let locked = doc.was_encrypted();
+        if locked {
             bytes = write(&mut doc).map_err(other)?;
         }
         // Both readers must see the same pages, or marks would land on the wrong one.
@@ -76,7 +79,7 @@ impl Source {
         }
         let sizes = sizes.filter(|s| s.len() == count).ok_or_else(|| other("The file is damaged: its pages cannot be read."))?;
         let fields = forms::read(&doc, &sizes);
-        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(bytes), sizes, fields })
+        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(bytes), sizes, fields, locked })
     }
 
     /// One page that is a picture, or an empty page.
@@ -87,7 +90,7 @@ impl Source {
             None => doc.add_object(dictionary! { "Type" => "Page", "MediaBox" => vec![0.into(), 0.into(), size[0].into(), size[1].into()], "Resources" => Dictionary::new() }),
         };
         finish(&mut doc, &[id], Dictionary::new())?;
-        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(write(&mut doc)?), sizes: vec![size], fields: vec![] })
+        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(write(&mut doc)?), sizes: vec![size], fields: vec![], locked: false })
     }
 
     pub fn pages(&self, index: usize) -> Vec<Page> {
