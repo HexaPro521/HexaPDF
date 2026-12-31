@@ -1,6 +1,7 @@
 pub mod app;
 pub mod draw;
 pub mod forms;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gpu;
 pub mod mark;
 pub mod motion;

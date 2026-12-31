@@ -1,7 +1,7 @@
 //! The web version: files through the browser. The browser side is in `web/bridge.js`.
 
 use crate::app::{App, Dialog, For, Next, file_name};
-use crate::{gpu, ui::Gui};
+use crate::ui::Gui;
 use eframe::egui::Context;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -135,10 +135,10 @@ pub fn start() {
             .and_then(|d| d.get_element_by_id("app"))
             .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("the page has a canvas");
-        let options = eframe::WebOptions { wgpu_options: gpu::modest(), ..Default::default() };
+        let options = eframe::WebOptions::default();
         let r = eframe::WebRunner::new()
             .start(canvas, options, Box::new(|cc| {
-                app.graphics = cc.wgpu_render_state.as_ref().map(|r| gpu::describe(&r.adapter.get_info())).unwrap_or_default();
+                app.graphics = "WebGL".into();
                 Ok(Box::new(Gui::new(cc, app)))
             }))
             .await;
@@ -146,7 +146,7 @@ pub fn start() {
             Ok(()) => ready(),
             Err(e) => {
                 web_sys::console::error_1(&e);
-                failed("HexaPDF cannot draw here. It needs WebGPU or WebGL 2; turn on hardware acceleration in the browser's settings.");
+                failed("HexaPDF cannot draw here. It needs WebGL; turn on hardware acceleration in the browser's settings.");
             }
         }
     });
