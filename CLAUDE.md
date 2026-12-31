@@ -5,6 +5,7 @@ It is one of the Hexa apps, which look and work alike. `README.md` says what it 
 
 ## Code
 - `pdf.rs`: opens files (`Source`) and builds a new one out of pages (`build`), with lopdf. `draw.rs`: how pages look, with hayro.
+  `forms.rs`: fields of forms, what was filled in and how that looks.
 - `mark.rs`: what is put on pages, and the turning of places. Places are in points from the top left of the page as the
   file shows it.
 - `app.rs`: the open document and all commands. `ui.rs`: the window. `desktop.rs` starts it on a computer, `web.rs` with

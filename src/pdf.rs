@@ -1,5 +1,6 @@
 //! Reads PDF files, and builds a new one out of their pages. See `draw.rs` for how pages look.
 
+use crate::forms::{self, Field, Fills};
 use crate::mark::{BASE, FACE, FONT, Kind, LINE, Mark, P, turned, turned_size, unturned};
 use image::{Rgba, RgbaImage};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
@@ -18,6 +19,8 @@ pub struct Source {
     pub bytes: Arc<Vec<u8>>,
     /// Of each page as it is shown, in points.
     pub sizes: Vec<P>,
+    /// What can be filled in.
+    pub fields: Vec<Field>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +32,8 @@ pub struct Page {
     /// Quarter turns to the right.
     pub turn: u8,
     pub marks: Arc<Vec<Mark>>,
+    /// What was filled in. The same for all pages of one source, because a field can be on several.
+    pub fills: Arc<Fills>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,7 +75,8 @@ impl Source {
             sizes = crate::draw::sizes(&bytes);
         }
         let sizes = sizes.filter(|s| s.len() == count).ok_or_else(|| other("The file is damaged: its pages cannot be read."))?;
-        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(bytes), sizes })
+        let fields = forms::read(&doc, &sizes);
+        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(bytes), sizes, fields })
     }
 
     /// One page that is a picture, or an empty page.
@@ -81,11 +87,11 @@ impl Source {
             None => doc.add_object(dictionary! { "Type" => "Page", "MediaBox" => vec![0.into(), 0.into(), size[0].into(), size[1].into()], "Resources" => Dictionary::new() }),
         };
         finish(&mut doc, &[id], Dictionary::new())?;
-        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(write(&mut doc)?), sizes: vec![size] })
+        Ok(Source { id: crate::mark::fresh(), name: name.into(), bytes: Arc::new(write(&mut doc)?), sizes: vec![size], fields: vec![] })
     }
 
     pub fn pages(&self, index: usize) -> Vec<Page> {
-        (0..self.sizes.len()).map(|page| Page { id: crate::mark::fresh(), source: index, page, turn: 0, marks: Arc::default() }).collect()
+        (0..self.sizes.len()).map(|page| Page { id: crate::mark::fresh(), source: index, page, turn: 0, marks: Arc::default(), fills: Arc::default() }).collect()
     }
 }
 
@@ -135,7 +141,7 @@ fn rect(doc: &Document, page: ObjectId, key: &[u8]) -> Option<[f32; 4]> {
     Some([a.min(c), b.min(d), a.max(c), b.max(d)])
 }
 /// The part of the page that is shown.
-fn shown(doc: &Document, page: ObjectId) -> [f32; 4] {
+pub fn shown(doc: &Document, page: ObjectId) -> [f32; 4] {
     let m = rect(doc, page, b"MediaBox").unwrap_or([0.0, 0.0, 612.0, 792.0]);
     let Some(c) = rect(doc, page, b"CropBox") else { return m };
     let r = [m[0].max(c[0]), m[1].max(c[1]), m[2].min(c[2]), m[3].min(c[3])];
@@ -144,6 +150,13 @@ fn shown(doc: &Document, page: ObjectId) -> [f32; 4] {
 fn rotation(doc: &Document, page: ObjectId) -> i64 {
     let r = inherited(doc, page, b"Rotate").and_then(|o| o.as_float().ok()).unwrap_or(0.0);
     ((r / 90.0).round() as i64).rem_euclid(4)
+}
+
+/// The file with its fields filled in, to be drawn.
+pub fn filled(s: &Source, fills: &Fills) -> Result<Vec<u8>, String> {
+    let mut doc = Document::load_mem(&s.bytes).map_err(text)?;
+    forms::apply(&mut doc, fills)?;
+    write(&mut doc)
 }
 
 /// Makes one PDF file out of pages.
@@ -160,6 +173,9 @@ pub fn build(sources: &[Arc<Source>], pages: &[Page]) -> Result<Vec<u8>, String>
     for &s in &used {
         let src = sources.get(s).ok_or("A file is missing.")?;
         let mut doc = Document::load_mem(&src.bytes).map_err(text)?;
+        if let Some(p) = pages.iter().find(|p| p.source == s && !p.fills.is_empty()) {
+            forms::apply(&mut doc, &p.fills)?;
+        }
         doc.renumber_objects_with(out.max_id + 1);
         let all: Vec<ObjectId> = doc.get_pages().into_values().collect();
         for &p in &all {
@@ -215,9 +231,14 @@ pub fn build(sources: &[Arc<Source>], pages: &[Page]) -> Result<Vec<u8>, String>
         } else {
             let mut d: Dictionary = clean[&from].clone();
             // The fields of a form cannot be on two pages.
-            d.remove(b"Annots");
+            let notes = d.remove(b"Annots");
             d.remove(b"StructParents");
-            out.add_object(d)
+            let id = out.add_object(d);
+            let notes = notes.and_then(|n| out.dereference(&n).ok()?.1.as_array().ok().cloned()).unwrap_or_default();
+            // So they become part of the page and stay as they are.
+            let notes = forms::flat(&out, &notes);
+            paint_notes(&mut out, id, &notes)?;
+            id
         };
         kids.push(id);
         if p.marks.is_empty() && p.turn.is_multiple_of(4) {
@@ -225,7 +246,7 @@ pub fn build(sources: &[Arc<Source>], pages: &[Page]) -> Result<Vec<u8>, String>
         }
         let own = rotation(&out, id);
         if !p.marks.is_empty() {
-            put_marks(&mut out, id, own, size, &p.marks, &mut font)?;
+            put_marks(&mut out, id, size, &p.marks, &mut font)?;
         }
         out.get_dictionary_mut(id).map_err(text)?.set("Rotate", (own + p.turn as i64) % 4 * 90);
     }
@@ -369,25 +390,62 @@ fn open_states(doc: &Document, page: ObjectId) -> (usize, usize) {
     ((now - low) as usize, -low as usize)
 }
 
-fn put_marks(doc: &mut Document, page: ObjectId, own: i64, size: P, marks: &[Mark], font: &mut Option<(ObjectId, ObjectId, ObjectId, BTreeMap<u16, char>)>) -> Result<(), String> {
+/// The font, its file, the list of its letters, and the letters that were used.
+pub type Letters = (ObjectId, ObjectId, ObjectId, BTreeMap<u16, char>);
+
+/// Gives something a name on a page.
+fn add_to(res: &mut Dictionary, doc: &Document, group: &str, start: &str, id: ObjectId) -> String {
+    let mut d = res.get_deref(group.as_bytes(), doc).and_then(Object::as_dict).cloned().unwrap_or_default();
+    // A file that was marked before already has such names.
+    let name = (0..).map(|n| format!("{start}{n}")).find(|n| !d.has(n.as_bytes())).expect("there is always a free number");
+    d.set(name.clone(), id);
+    res.set(group, d);
+    name
+}
+/// Paints on top of a page.
+fn paint_on(doc: &mut Document, page: ObjectId, res: Dictionary, o: &str) -> Result<(), String> {
+    let (open, missing) = open_states(doc, page);
+    let before = doc.add_object(Stream::new(Dictionary::new(), "q ".repeat(missing + 1).into_bytes()));
+    let after = doc.add_object(Stream::new(Dictionary::new(), format!("\n{}{o}", "Q ".repeat(open + 1)).into_bytes()));
+    let old = doc.get_page_contents(page);
+    let d = doc.get_dictionary_mut(page).map_err(text)?;
+    d.set("Resources", res);
+    d.set("Contents", [before].into_iter().chain(old).chain([after]).map(Object::from).collect::<Vec<_>>());
+    Ok(())
+}
+fn paint_notes(doc: &mut Document, page: ObjectId, notes: &[(ObjectId, [f32; 6])]) -> Result<(), String> {
+    if notes.is_empty() {
+        return Ok(());
+    }
     let mut res = inherited(doc, page, b"Resources").and_then(|o| o.as_dict().ok().cloned()).unwrap_or_default();
-    let mut add = |doc: &Document, group: &str, start: &str, id: ObjectId| -> String {
-        let mut d = res.get_deref(group.as_bytes(), doc).and_then(Object::as_dict).cloned().unwrap_or_default();
-        // A file that was marked before already has such names.
-        let name = (0..).map(|n| format!("{start}{n}")).find(|n| !d.has(n.as_bytes())).expect("there is always a free number");
-        d.set(name.clone(), id);
-        res.set(group, d);
-        name
-    };
-    // From points of the page as it is shown to those of the file, which count from the bottom.
+    let mut o = String::new();
+    for (id, m) in notes {
+        if let Ok(s) = doc.get_object_mut(*id).and_then(Object::as_stream_mut) {
+            s.dict.set("Type", "XObject");
+            s.dict.set("Subtype", "Form");
+        }
+        let name = add_to(&mut res, doc, "XObject", "HexaN", *id);
+        o += &format!("q {} {} {} {} {} {} cm /{name} Do Q\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+    paint_on(doc, page, res, &o)
+}
+/// From points of the page as it is shown to those of the file, which count from the bottom.
+pub fn to_file(doc: &Document, page: ObjectId, size: P) -> [f32; 6] {
+    let own = rotation(doc, page);
     let [x0, y0, x1, y1] = shown(doc, page);
     let k = (if own % 2 == 1 { y1 - y0 } else { x1 - x0 }) / size[0];
-    let m = match own {
+    match own {
         0 => [k, 0.0, 0.0, -k, x0, y1],
         1 => [0.0, k, k, 0.0, x0, y0],
         2 => [-k, 0.0, 0.0, k, x1, y0],
         _ => [0.0, -k, -k, 0.0, x1, y1],
-    };
+    }
+}
+
+fn put_marks(doc: &mut Document, page: ObjectId, size: P, marks: &[Mark], font: &mut Option<Letters>) -> Result<(), String> {
+    let mut res = inherited(doc, page, b"Resources").and_then(|o| o.as_dict().ok().cloned()).unwrap_or_default();
+    let mut add = |doc: &Document, group: &str, start: &str, id: ObjectId| add_to(&mut res, doc, group, start, id);
+    let m = to_file(doc, page, size);
     let mut o = format!("{} {} {} {} {} {} cm\n", m[0], m[1], m[2], m[3], m[4], m[5]);
     let mut letters = None;
     for m in marks {
@@ -446,14 +504,7 @@ fn put_marks(doc: &mut Document, page: ObjectId, own: i64, size: P, marks: &[Mar
     if let Some(f) = font {
         write_font(doc, f);
     }
-    let (open, missing) = open_states(doc, page);
-    let before = doc.add_object(Stream::new(Dictionary::new(), "q ".repeat(missing + 1).into_bytes()));
-    let after = doc.add_object(Stream::new(Dictionary::new(), format!("\n{}{o}", "Q ".repeat(open + 1)).into_bytes()));
-    let old = doc.get_page_contents(page);
-    let d = doc.get_dictionary_mut(page).map_err(text)?;
-    d.set("Resources", res);
-    d.set("Contents", [before].into_iter().chain(old).chain([after]).map(Object::from).collect::<Vec<_>>());
-    Ok(())
+    paint_on(doc, page, res, &o)
 }
 
 fn image_object(doc: &mut Document, i: &RgbaImage) -> ObjectId {
@@ -467,7 +518,7 @@ fn image_object(doc: &mut Document, i: &RgbaImage) -> ObjectId {
 }
 
 /// Puts the font into the file, with the letters that were used so far, so that text can be searched and copied.
-fn write_font(doc: &mut Document, (id, file, words, used): &(ObjectId, ObjectId, ObjectId, BTreeMap<u16, char>)) {
+pub fn write_font(doc: &mut Document, (id, file, words, used): &Letters) {
     let k = 1000.0 / FACE.units_per_em() as f32;
     let n = |v: i16| Object::from((v as f32 * k).round() as i64);
     if !doc.has_object(*file) {

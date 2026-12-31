@@ -1,6 +1,7 @@
 //! The window: all pages next to each other, or one page to put something on.
 
 use crate::app::{App, Dialog, For, INKS, Next, SHADES, Tool, View, count};
+use crate::forms::Ask;
 use crate::draw::{Drawer, Key as Pic};
 use crate::mark::{BASE, Kind, LINE, Mark, P, turned, turned_size, unturned, width};
 use eframe::egui::{self, Align2, Button, Color32, FontId, Frame, Id, Key, KeyboardShortcut, Margin, Modal, Modifiers, Painter, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2};
@@ -24,14 +25,14 @@ struct Shelf {
 impl Shelf {
     /// The page at about this width, or what there is of it. Err: it cannot be drawn.
     fn page(&mut self, app: &App, p: &crate::pdf::Page, wide: u32) -> Result<Option<egui::TextureId>, ()> {
-        let id = app.sources[p.source].id;
+        let (id, old, _) = app.look(p.source);
         let key = (id, p.page, wide);
         if let Some((t, seen)) = self.done.get_mut(&key) {
             *seen = self.frame;
             return t.as_ref().map(|t| Some(t.id())).ok_or(());
         }
         self.want.push((key, p.source));
-        let near = self.done.iter_mut().filter(|(k, _)| (k.0, k.1) == (id, p.page)).min_by_key(|(k, _)| k.2.abs_diff(wide));
+        let near = self.done.iter_mut().filter(|(k, _)| (k.0 == id || k.0 == old) && k.1 == p.page).min_by_key(|(k, _)| (k.0 != id, k.2.abs_diff(wide)));
         Ok(near.and_then(|(_, (t, seen))| {
             *seen = self.frame;
             t.as_ref().map(|t| t.id())
@@ -43,7 +44,10 @@ impl Shelf {
             self.done.insert(k, (t, self.frame));
         }
         if let Some((k, s)) = self.want.iter().find(|(k, _)| !self.done.contains_key(k)) {
-            self.drawer.ask(*k, &app.sources[*s].bytes);
+            let (id, _, bytes) = app.look(*s);
+            if id == k.0 {
+                self.drawer.ask(*k, bytes);
+            }
         }
         self.want.clear();
         // Large ones take much memory, so only a few stay.
@@ -212,6 +216,9 @@ impl Gui {
         if let Some(what) = app.pick.take() {
             crate::web::pick(&ctx, what);
         }
+        if !app.refresh() {
+            ctx.request_repaint_after_secs(0.1);
+        }
         self.shelf.turn_over(app, &ctx);
         let t = app.title();
         if t != self.title {
@@ -247,8 +254,18 @@ impl Gui {
         if hit(none, Key::F1) {
             app.dialog = Dialog::Help;
         }
+        if app.view() == View::Edit && app.field.is_some() {
+            if hit(Modifiers::SHIFT, Key::Tab) {
+                app.next_field(true);
+            } else if hit(none, Key::Tab) {
+                app.next_field(false);
+            }
+        }
         if ctx.text_edit_focused() {
             return;
+        }
+        if app.view() == View::Edit && app.field.is_some() && ctx.memory(|m| m.focused().is_none()) && hit(none, Key::Space) {
+            app.flip();
         }
         if hit(shift, Key::Z) || hit(ctrl, Key::Y) {
             app.step(false);
@@ -286,8 +303,8 @@ impl Gui {
                     app.remove_mark();
                 }
                 if hit(none, Key::Escape) {
-                    if app.mark.is_some() || app.tool() != Tool::Move {
-                        (app.mark, app.tool) = (None, Some(Tool::Move));
+                    if app.mark.is_some() || app.field.is_some() || app.tool() != Tool::Move {
+                        (app.mark, app.field, app.tool) = (None, None, Some(Tool::Move));
                     } else {
                         app.view = Some(View::Pages);
                     }
@@ -628,16 +645,81 @@ impl Gui {
                 if ui.selectable_label(app.tool() == t, name).on_hover_text(tip).clicked() {
                     app.drop_empty();
                     app.tool = Some(t);
-                    app.mark = None;
+                    (app.mark, app.field) = (None, None);
                 }
             }
         });
+    }
+
+    /// What to write into the selected field of a form.
+    fn about_field(&mut self, ui: &mut Ui) {
+        let app = &mut self.app;
+        let (Some((s, _)), Some(f)) = (app.field, app.field().cloned()) else { return };
+        let now = app.value(s, &f);
+        let label = if f.name.trim().is_empty() { "Field".to_string() } else { f.name.clone() };
+        let focus = std::mem::take(&mut app.write);
+        let write = |ui: &mut Ui, app: &mut App, lines: bool, most: usize| {
+            let mut t = now.clone();
+            let e = if lines { egui::TextEdit::multiline(&mut t).desired_rows(2) } else { egui::TextEdit::singleline(&mut t) };
+            let e = if most > 0 { e.char_limit(most) } else { e };
+            let r = ui.add(e.id_salt(("field", s, f.note)).desired_width(f32::INFINITY).hint_text("Write here"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
+            if focus {
+                r.request_focus();
+            }
+            if r.changed() {
+                app.fill(t);
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Next field").on_hover_text("Tab").clicked() {
+                    app.next_field(false);
+                }
+                if ui.button("Previous field").on_hover_text("Shift+Tab").clicked() {
+                    app.next_field(true);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(&label).truncate()));
+            });
+        });
+        match &f.ask {
+            Ask::Text { lines, most } => write(ui, app, *lines, *most),
+            Ask::Tick | Ask::Radio => {
+                let mut on = now == f.on;
+                let was = on;
+                if f.ask == Ask::Tick { ui.checkbox(&mut on, "Ticked") } else { ui.radio_value(&mut on, true, "Chosen") };
+                if on != was {
+                    app.flip();
+                }
+            }
+            Ask::Choice { options, free, .. } => {
+                if *free {
+                    write(ui, app, false, 0);
+                }
+                let shown = options.iter().find(|o| o.0 == now).map_or(now.as_str(), |o| &o.1);
+                let shown = if shown.trim().is_empty() { "Choose" } else { shown };
+                egui::ComboBox::from_id_salt(("choice", s, f.note)).selected_text(shown).width(ui.available_width().min(320.0)).truncate().show_ui(ui, |ui| {
+                    if ui.selectable_label(now.is_empty(), "Nothing").clicked() {
+                        app.fill(String::new());
+                    }
+                    for (v, t) in options {
+                        if ui.selectable_label(*v == now, if t.trim().is_empty() { "(empty)" } else { t }).clicked() {
+                            app.fill(v.clone());
+                        }
+                    }
+                });
+            }
+        }
+        ui.add_space(3.0);
     }
 
     /// Colour, size and text of what is selected, or of what comes next.
     fn about_mark(&mut self, ui: &mut Ui) {
         // The field takes room from the page, which must not jump while something is dragged.
         let still = self.drag.is_none();
+        if self.app.field.is_some() && self.app.mark.is_none() {
+            return self.about_field(ui);
+        }
         let app = &mut self.app;
         let m = app.selected().cloned();
         let kind = m.as_ref().map(|m| &m.kind);
@@ -670,7 +752,11 @@ impl Gui {
         hexa_ui::swipe(ui, "about", |ui| {
             ui.set_min_height(ui.spacing().interact_size.y.max(24.0));
             if m.is_none() && tool == Tool::Move {
-                ui.label(RichText::new("Click something you put on the page to change it.").weak());
+                ui.label(RichText::new(if app.fields().is_empty() { "Click something you put on the page to change it." } else { "Click a field to fill it in." }).weak());
+                if !app.fields().is_empty() && ui.button("First field").clicked() {
+                    app.field = None;
+                    app.next_field(false);
+                }
             }
             if colors {
                 let now = m.as_ref().map_or(app.settings.color, |m| m.color);
@@ -769,6 +855,18 @@ impl Gui {
         let most = ui.input(|i| i.max_texture_side).min(4096) as f32;
         let wide = ((size[0] * k * ppp / 300.0).ceil() * 300.0).min(most).min(most * size[0] / size[1]).max(300.0);
         self.sheet(&paint, &pg, sheet, wide as u32, p);
+        let fields = if matches!(self.app.tool(), Tool::Move | Tool::Write) { self.app.fields() } else { vec![] };
+        let place = |app: &App, i: usize| {
+            let r = app.sources[pg.source].fields[i].rect;
+            Rect::from_two_pos(to([r[0], r[1]]), to([r[2], r[3]]))
+        };
+        for &i in &fields {
+            let r = place(&self.app, i);
+            paint.rect_filled(r, 0.0, p.accent.gamma_multiply(0.12));
+            if self.app.field == Some((pg.source, i)) {
+                paint.rect_stroke(r, 0.0, Stroke::new(2.0, p.accent), StrokeKind::Outside);
+            }
+        }
         let near = if hexa_ui::touched(ui.ctx()) { 18.0 } else { 8.0 };
         let handle = |m: &Mark| to(m.corners(size)[2]);
         if let Some(m) = self.app.selected() {
@@ -797,7 +895,7 @@ impl Gui {
                 Tool::Black => Drag::New(Mark::new(Kind::Black { a: q, b: q }, [0; 3], pg.turn)),
                 Tool::Move | Tool::Write | Tool::Tick => match hit(o) {
                     Some(id) => {
-                        app.mark = Some(id);
+                        (app.mark, app.field) = (Some(id), None);
                         Drag::Shift(from(o))
                     }
                     None => Drag::Pan,
@@ -863,7 +961,12 @@ impl Gui {
             let q = from(at);
             let old = hit(at);
             app.drop_empty();
+            // Small boxes are hard to meet with a finger.
+            let on = |grow: f32| fields.iter().copied().find(|i| place(app, *i).expand(grow).contains(at));
+            let field = on(0.0).or_else(|| on(near / 2.0)).filter(|_| old.is_none());
+            app.field = None;
             match tool {
+                Tool::Write | Tool::Move if field.is_some() => app.touch_field(field.unwrap_or_default()),
                 Tool::Write => {
                     let words = old.filter(|id| app.pages[app.at].marks.iter().any(|m| m.id == *id && matches!(m.kind, Kind::Text { .. })));
                     if words.is_some() {
@@ -1012,7 +1115,7 @@ impl Gui {
                 }
                 Dialog::Help => {
                     ui.heading("How it works");
-                    ui.label("All pages: choose pages to turn, move, copy or delete them. Add files joins other PDFs and pictures.\n\nEdit page: write, draw, highlight, sign and black out. Move lets you change it until you close the file.\n\nThe file you opened stays as it is. Saving makes a new one.");
+                    ui.label("All pages: choose pages to turn, move, copy or delete them. Add files joins other PDFs and pictures.\n\nEdit page: write, draw, highlight, sign and black out. Move lets you change it until you close the file. Click the fields of a form to fill them in; Tab goes to the next one.\n\nThe file you opened stays as it is. Saving makes a new one.");
                     ui.add_space(6.0);
                     if !hexa_ui::narrow(ui.ctx()) {
                         egui::Grid::new("help").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {

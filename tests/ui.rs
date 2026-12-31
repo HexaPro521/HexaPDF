@@ -329,3 +329,64 @@ fn phone() {
     assert_eq!(kinds(&mut h).len(), 1);
     shot(&mut h, "phone-large");
 }
+
+#[test]
+fn a_form_is_filled_in_with_keys_and_clicks() {
+    let d = dir("form");
+    let p = d.join("form.pdf");
+    let mut f = Document::load_mem(&sample(&["Form"])).unwrap();
+    let page = f.get_pages()[&1];
+    let s = Object::string_literal;
+    let at = |y: i64, w: i64| vec![Object::from(60), y.into(), (60 + w).into(), (y + 24).into()];
+    let ids: Vec<Object> = [
+        dictionary! { "FT" => "Tx", "T" => s("name"), "Rect" => at(600, 300) },
+        dictionary! { "FT" => "Btn", "T" => s("ok"), "Rect" => at(550, 24) },
+        dictionary! { "FT" => "Ch", "Ff" => 1 << 17, "T" => s("fruit"), "Opt" => vec![s("Apple"), s("Pear")], "Rect" => at(500, 200) },
+    ].into_iter().map(|mut w| { w.set("Subtype", "Widget"); w.set("MK", dictionary! { "BC" => vec![0.5.into()] }); f.add_object(w).into() }).collect();
+    f.get_dictionary_mut(page).unwrap().set("Annots", ids.clone());
+    f.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => ids });
+    f.save(&p).unwrap();
+
+    let mut h = start(WIDE);
+    app(&mut h).read(&p, For::Open);
+    settle(&mut h);
+    h.get_by_label_contains("This is a form");
+    press(&mut h, "Edit page");
+    settle(&mut h);
+    let q = on_page(&h, 100.0, 842.0 - 612.0);
+    click(&mut h, q);
+    h.event(Event::Text("Ada Lovelace".into()));
+    h.run_steps(3);
+    // On with Tab, and a tick with the space bar.
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(app(&mut h).field().unwrap().name, "ok");
+    let q = on_page(&h, 70.0, 842.0 - 562.0);
+    click(&mut h, q);
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(app(&mut h).field().unwrap().name, "fruit");
+    h.get_by_role(Role::ComboBox).click();
+    h.run_steps(4);
+    press(&mut h, "Pear");
+    settle(&mut h);
+    shot(&mut h, "form");
+    let out = d.join("filled.pdf");
+    assert!(app(&mut h).save_to(&out) && !app(&mut h).dirty());
+    let read = Source::open("x", std::fs::read(&out).unwrap(), "").unwrap();
+    assert_eq!(read.fields.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), ["Ada Lovelace", "Yes", "Pear"]);
+    // Each answer is one step back.
+    for left in [2, 1, 0] {
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(app(&mut h).pages[0].fills.len(), left);
+    }
+    // On a phone, by touch.
+    let mut h = start(vec2(390.0, 780.0));
+    app(&mut h).read(&out, For::Open);
+    settle(&mut h);
+    press(&mut h, "Edit page");
+    settle(&mut h);
+    let q = on_page(&h, 100.0, 842.0 - 612.0);
+    click(&mut h, q);
+    shot(&mut h, "form-phone");
+    let r = h.get_by_label("Next field").rect();
+    assert!(r.right() <= 390.0 && h.get_by_label("Previous field").rect().left() >= 0.0);
+}

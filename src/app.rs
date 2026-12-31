@@ -1,5 +1,6 @@
 //! The open document and everything that can be done with it.
 
+use crate::forms::{Ask, Field, Fills, OFF};
 use crate::mark::{Kind, Mark, P, Picture, turned, turned_size, unturned};
 use crate::pdf::{self, OpenError, Page, Source};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,15 @@ pub enum Dialog {
     Help,
 }
 
+/// A file as it looks with what was filled in.
+pub struct Look {
+    fills: Arc<Fills>,
+    pub id: u64,
+    /// What to show until it is drawn.
+    pub old: u64,
+    pub bytes: Arc<Vec<u8>>,
+}
+
 #[derive(Default)]
 pub struct App {
     pub settings: Settings,
@@ -92,6 +102,10 @@ pub struct App {
     /// The mark that is selected.
     pub mark: Option<u64>,
     pub write: bool,
+    /// The place of a form that is selected, by its source and its number there.
+    pub field: Option<(usize, usize)>,
+    looks: std::collections::HashMap<usize, Look>,
+    filled_at: f64,
     pub dialog: Dialog,
     pub toast: Option<(String, f64)>,
     pub now: f64,
@@ -253,6 +267,7 @@ impl App {
         } else if self.path.is_none() {
             self.path = Some(p.into());
         }
+        let form = !s.fields.is_empty();
         let new = s.pages(self.sources.len());
         self.sources.push(Arc::new(s));
         let n = new.len();
@@ -267,6 +282,9 @@ impl App {
         } else {
             self.chosen = new.iter().map(|p| p.id).collect();
             self.say(if n == 1 { "Added 1 page.".into() } else { format!("Added {n} pages.") });
+        }
+        if form && fresh {
+            self.say("This is a form. Open a page and click its fields to fill them in.");
         }
     }
     /// Where new pages go: after the last chosen one, or at the end.
@@ -415,8 +433,96 @@ impl App {
         }
     }
     pub fn edit(&mut self, at: usize) {
-        (self.at, self.view, self.mark) = (at, Some(View::Edit), None);
+        (self.at, self.view, self.mark, self.field) = (at, Some(View::Edit), None, None);
         self.tidy();
+    }
+
+    // ---------- forms ----------
+    /// The places of this page that can be filled in, by their number in the source.
+    pub fn fields(&self) -> Vec<usize> {
+        let Some(p) = self.pages.get(self.at) else { return vec![] };
+        self.sources[p.source].fields.iter().enumerate().filter(|(_, f)| f.page == p.page).map(|(i, _)| i).collect()
+    }
+    pub fn field(&self) -> Option<&Field> {
+        let (s, i) = self.field?;
+        self.sources.get(s)?.fields.get(i)
+    }
+    pub fn value(&self, source: usize, f: &Field) -> String {
+        self.pages.iter().find(|p| p.source == source).and_then(|p| p.fills.get(&f.id)).unwrap_or(&f.value).clone()
+    }
+    /// Fills in the selected field.
+    pub fn fill(&mut self, v: String) {
+        let (Some((s, _)), Some(f)) = (self.field, self.field().cloned()) else { return };
+        for p in self.pages.iter_mut().filter(|p| p.source == s) {
+            let all = Arc::make_mut(&mut p.fills);
+            if v == f.value { all.remove(&f.id) } else { all.insert(f.id, v.clone()) };
+        }
+        self.filled_at = self.now;
+    }
+    /// Selects a place, and turns it on or off if that is all it can do.
+    pub fn touch_field(&mut self, i: usize) {
+        self.choose_field(i);
+        self.flip();
+    }
+    pub fn choose_field(&mut self, i: usize) {
+        let Some(p) = self.pages.get(self.at) else { return };
+        (self.field, self.mark, self.write) = (Some((p.source, i)), None, true);
+    }
+    pub fn flip(&mut self) {
+        let (Some((s, _)), Some(f)) = (self.field, self.field().cloned()) else { return };
+        let on = self.value(s, &f) == f.on;
+        match f.ask {
+            Ask::Tick => self.fill(if on { OFF.into() } else { f.on }),
+            Ask::Radio => self.fill(f.on),
+            _ => {}
+        }
+    }
+    /// The next place on this page, or on the following ones.
+    pub fn next_field(&mut self, back: bool) {
+        let all = self.fields();
+        let at = self.field.and_then(|f| all.iter().position(|i| *i == f.1));
+        let to = match at {
+            Some(k) if back => k.checked_sub(1),
+            Some(k) => Some(k + 1).filter(|k| *k < all.len()),
+            None => (!all.is_empty()).then_some(0),
+        };
+        if let Some(k) = to {
+            return self.choose_field(all[k]);
+        }
+        let has = |p: &Page| self.sources[p.source].fields.iter().any(|f| f.page == p.page);
+        let to = if back { (0..self.at).rev().find(|i| has(&self.pages[*i])) } else { (self.at + 1..self.pages.len()).find(|i| has(&self.pages[*i])) };
+        if let Some(i) = to {
+            self.edit(i);
+            let all = self.fields();
+            self.choose_field(if back { all[all.len() - 1] } else { all[0] });
+        }
+    }
+    /// What pages are drawn from.
+    pub fn look(&self, source: usize) -> (u64, u64, &Arc<Vec<u8>>) {
+        match self.looks.get(&source) {
+            Some(l) => (l.id, l.old, &l.bytes),
+            None => (self.sources[source].id, 0, &self.sources[source].bytes),
+        }
+    }
+    /// Makes the files anew that were filled in. False: it waits until nothing is typed.
+    pub fn refresh(&mut self) -> bool {
+        for (s, src) in self.sources.iter().enumerate().filter(|(_, s)| !s.fields.is_empty()) {
+            let Some(p) = self.pages.iter().find(|p| p.source == s) else { continue };
+            let same = self.looks.get(&s).map_or(p.fills.is_empty(), |l| Arc::ptr_eq(&l.fills, &p.fills) || l.fills == p.fills);
+            if same {
+                continue;
+            }
+            if self.now - self.filled_at < 0.25 {
+                return false;
+            }
+            let old = self.looks.get(&s).map_or(src.id, |l| l.id);
+            if p.fills.is_empty() {
+                self.looks.remove(&s);
+            } else if let Ok(b) = pdf::filled(src, &p.fills) {
+                self.looks.insert(s, Look { fills: p.fills.clone(), id: crate::mark::fresh(), old, bytes: Arc::new(b) });
+            }
+        }
+        true
     }
 
     // ---------- marks ----------
@@ -440,6 +546,7 @@ impl App {
         if let Some(all) = self.marks() {
             all.push(m);
             self.mark = Some(id);
+            self.field = None;
         }
     }
     pub fn remove_mark(&mut self) {

@@ -10,6 +10,8 @@ Changes PDF files, on Windows, Android and in the browser. Files never leave the
 ## On a page
 - Write text, draw by hand, highlight, draw boxes and ticks, and add pictures.
 - Sign with the mouse, a pen or a finger. The signature is only remembered if you want that.
+- Fill in forms: write into their fields, tick boxes and choose from lists. Tab goes to the next field, and in the saved
+  file they can still be changed.
 - Black out: when the file is saved, the page becomes a picture with the boxes painted into it. The text and
   pictures that were there are no longer in the file, and neither are its title and bookmarks.
 - Everything can be moved, changed and undone until the file is closed.
@@ -18,7 +20,7 @@ The file that was opened stays as it is: saving asks for a new name first.
 
 ## Limits
 - Text that is already in a PDF cannot be changed.
-- Fields of forms keep what is in them, but are filled in by writing over them.
+- Forms do not calculate, and passwords, buttons and signature fields of forms are left as they are.
 - Text on a blacked out page can no longer be searched or copied.
 - A digital signature in a file is no longer valid once the file is changed. Signing here puts a drawing on the page.
 - Files with a password open with it, and are saved without one.
