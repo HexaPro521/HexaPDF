@@ -52,7 +52,11 @@ pub struct Mark {
     pub color: [u8; 3],
     /// How far the page was turned when text or a picture was put on it, so that it was upright.
     pub turn: u8,
+    /// Lets the page show through, such as large words across it.
+    pub faint: bool,
 }
+/// How strong faint marks are.
+pub const FAINT: f32 = 0.22;
 
 /// From the page to how it looks after `turn` quarter turns to the right. `size` is that of the unturned page.
 pub fn turned(p: P, size: P, turn: u8) -> P {
@@ -90,7 +94,7 @@ pub fn width(line: &str, size: f32) -> f32 {
 
 impl Mark {
     pub fn new(kind: Kind, color: [u8; 3], turn: u8) -> Self {
-        Self { id: fresh(), kind, color, turn }
+        Self { id: fresh(), kind, color, turn, faint: false }
     }
     /// Its four corners on the page, starting with the top left one as it was put there.
     pub fn corners(&self, page: P) -> [P; 4] {

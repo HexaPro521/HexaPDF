@@ -390,3 +390,48 @@ fn a_form_is_filled_in_with_keys_and_clicks() {
     let r = h.get_by_label("Next field").rect();
     assert!(r.right() <= 390.0 && h.get_by_label("Previous field").rect().left() >= 0.0);
 }
+
+#[test]
+fn numbers_and_words_on_all_pages() {
+    let d = dir("numbers");
+    let mut h = with(&d, &["one", "two", "three"], WIDE);
+    press(&mut h, "Page 2");
+    press(&mut h, "Turn right");
+    press(&mut h, "Choose none");
+    press(&mut h, "Edit");
+    h.get_by_label_contains("Page numbers…").click();
+    h.run_steps(4);
+    press(&mut h, "# of ##");
+    press(&mut h, "None on the first page");
+    shot(&mut h, "numbers");
+    press(&mut h, "Add");
+    let out = d.join("out.pdf");
+    assert!(app(&mut h).save_to(&out));
+    let w = words(&out);
+    assert!(w[0] == "one" && w[1].contains("2 of 3") && w[2].contains("3 of 3"), "{w:?}");
+    // Upright at the bottom, in the middle, also on the page that lies on its side.
+    for i in [1, 2] {
+        let a = app(&mut h);
+        let (p, size) = (&a.pages[i], a.sources[a.pages[i].source].sizes[a.pages[i].page]);
+        let seen = hexapdf::mark::turned_size(size, p.turn);
+        let c = p.marks[0].corners(size).map(|c| hexapdf::mark::turned(c, size, p.turn));
+        assert!((c[0][0] + c[1][0] - seen[0]).abs() < 0.5 && c[2][1] < seen[1] - 20.0 && c[2][1] > seen[1] - 40.0, "{c:?} {seen:?}");
+    }
+    press(&mut h, "Edit");
+    h.get_by_label_contains("Words across the pages…").click();
+    h.run_steps(4);
+    press(&mut h, "CONFIDENTIAL");
+    press(&mut h, "Add");
+    settle(&mut h);
+    shot(&mut h, "across");
+    assert!(app(&mut h).save_to(&out));
+    let b = std::fs::read(&out).unwrap();
+    let i = hexapdf::draw::once(&b, 0, 595).unwrap();
+    // Faint: reddish, but nowhere strong.
+    let red = i.pixels().map(|p| p[0].saturating_sub(p[1])).max().unwrap();
+    assert!((25..60).contains(&red), "{red}");
+    i.save(d.join("across.png")).unwrap();
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(app(&mut h).pages.iter().all(|p| p.marks.is_empty()));
+}

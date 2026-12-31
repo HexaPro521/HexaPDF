@@ -5,6 +5,7 @@ Changes PDF files, on Windows, Android and in the browser. Files never leave the
 ## Pages
 - Join PDF files and pictures (PNG, JPEG, WebP, BMP, GIF), and add empty pages.
 - Turn, move, copy and delete pages. With the mouse, pages can be dragged to another place.
+- Put page numbers on all pages or some, or words such as DRAFT across them, through which the page can still be read.
 - Save some pages as a file of their own, or split a file into several.
 
 ## On a page

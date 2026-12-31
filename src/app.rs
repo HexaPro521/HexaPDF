@@ -1,7 +1,7 @@
 //! The open document and everything that can be done with it.
 
 use crate::forms::{Ask, Field, Fills, OFF};
-use crate::mark::{Kind, Mark, P, Picture, turned, turned_size, unturned};
+use crate::mark::{Kind, LINE, Mark, P, Picture, turned, turned_size, unturned, width};
 use crate::pdf::{self, OpenError, Page, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -66,7 +66,38 @@ pub enum Dialog {
     Password { path: PathBuf, bytes: Arc<Vec<u8>>, what: For, text: String, wrong: bool },
     Sign { lines: Vec<Vec<P>>, keep: bool },
     Split(usize),
+    Words(Words),
     Help,
+}
+
+/// Words for many pages at once, such as numbers.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Words {
+    /// `#` becomes the number of the page, `##` how many there are.
+    pub text: String,
+    /// From the left and from the top: 0, 1 or 2.
+    pub place: [u8; 2],
+    pub size: f32,
+    pub color: [u8; 3],
+    /// The number of the first page.
+    pub first: usize,
+    /// The first page gets none.
+    pub skip: bool,
+}
+impl Words {
+    pub fn numbers() -> Self {
+        Self { text: "#".into(), place: [1, 2], size: 11.0, color: [0; 3], first: 1, skip: false }
+    }
+    pub fn across() -> Self {
+        Self { text: "DRAFT".into(), place: [1, 1], size: 120.0, color: [200, 30, 30], first: 1, skip: false }
+    }
+    /// Large words in the middle, through which the page can be read.
+    pub fn faint(&self) -> bool {
+        self.place[1] == 1
+    }
+    pub fn on(&self, n: usize, all: usize) -> String {
+        self.text.trim().replace("##", "\0").replace('#', &n.to_string()).replace('\0', &all.to_string())
+    }
 }
 
 /// A file as it looks with what was filled in.
@@ -352,6 +383,30 @@ impl App {
     }
     pub fn picked(&self) -> Vec<Page> {
         self.pages.iter().filter(|p| self.chosen.contains(&p.id)).cloned().collect()
+    }
+    /// Puts words on the chosen pages, or on all if none is chosen. They can be changed on each page afterwards.
+    pub fn words(&mut self, w: &Words) -> usize {
+        let all = self.pages.len() + w.first - 1;
+        let mut done = 0;
+        for (i, p) in self.pages.iter_mut().enumerate() {
+            if i == 0 && w.skip || !self.chosen.is_empty() && !self.chosen.contains(&p.id) {
+                continue;
+            }
+            let page = self.sources[p.source].sizes[p.page];
+            let seen = turned_size(page, p.turn);
+            let text = w.on(i + w.first, all);
+            // Never wider than the page, with an edge that printers can print.
+            let edge = (seen[0].min(seen[1]) * 0.05).min(28.0);
+            let one = width(&text, 1.0).max(0.1);
+            let size = w.size.min((seen[0] - 2.0 * edge) / one).min((seen[1] - 2.0 * edge) / LINE).max(1.0);
+            let part = |k: u8, room: f32| edge + (room - 2.0 * edge).max(0.0) * k as f32 / 2.0;
+            let at = [part(w.place[0], seen[0] - one * size), part(w.place[1], seen[1] - LINE * size)];
+            let mut m = Mark::new(Kind::Text { at: unturned(at, page, p.turn), text, size }, w.color, p.turn);
+            m.faint = w.faint();
+            Arc::make_mut(&mut p.marks).push(m);
+            done += 1;
+        }
+        done
     }
     /// Saves the chosen pages as a file of their own.
     pub fn save_chosen(&mut self) {

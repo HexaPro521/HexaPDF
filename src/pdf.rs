@@ -1,7 +1,7 @@
 //! Reads PDF files, and builds a new one out of their pages. See `draw.rs` for how pages look.
 
 use crate::forms::{self, Field, Fills};
-use crate::mark::{BASE, FACE, FONT, Kind, LINE, Mark, P, turned, turned_size, unturned};
+use crate::mark::{BASE, FACE, FAINT, FONT, Kind, LINE, Mark, P, turned, turned_size, unturned};
 use image::{Rgba, RgbaImage};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -452,6 +452,11 @@ fn put_marks(doc: &mut Document, page: ObjectId, size: P, marks: &[Mark], font: 
         let c = m.color.map(|c| c as f32 / 255.0);
         let paint = format!("{0:.3} {1:.3} {2:.3} rg {0:.3} {1:.3} {2:.3} RG", c[0], c[1], c[2]);
         o += "q ";
+        if m.faint {
+            let g = doc.add_object(dictionary! { "Type" => "ExtGState", "ca" => FAINT, "CA" => FAINT });
+            let name = add(doc, "ExtGState", "HexaA", g);
+            o += &format!("/{name} gs ");
+        }
         match &m.kind {
             Kind::Text { at, text, size: s } => {
                 let f = font.get_or_insert_with(|| (doc.new_object_id(), doc.new_object_id(), doc.new_object_id(), BTreeMap::new()));

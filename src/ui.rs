@@ -1,9 +1,9 @@
 //! The window: all pages next to each other, or one page to put something on.
 
-use crate::app::{App, Dialog, For, INKS, Next, SHADES, Tool, View, count};
+use crate::app::{App, Dialog, Words, For, INKS, Next, SHADES, Tool, View, count};
 use crate::forms::Ask;
 use crate::draw::{Drawer, Key as Pic};
-use crate::mark::{BASE, Kind, LINE, Mark, P, turned, turned_size, unturned, width};
+use crate::mark::{BASE, FAINT, Kind, LINE, Mark, P, turned, turned_size, unturned, width};
 use eframe::egui::{self, Align2, Button, Color32, FontId, Frame, Id, Key, KeyboardShortcut, Margin, Modal, Modifiers, Painter, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, pos2, vec2};
 use hexa_ui::{PDF, Palette, primary};
 use std::collections::HashMap;
@@ -367,6 +367,13 @@ impl Gui {
                 if item(ui, any && app.view() == View::Pages, "Choose all pages", "Ctrl+A") {
                     app.choose_all();
                 }
+                ui.separator();
+                if item(ui, any, "Page numbers…", "") {
+                    app.dialog = Dialog::Words(Words::numbers());
+                }
+                if item(ui, any, "Words across the pages…", "") {
+                    app.dialog = Dialog::Words(Words::across());
+                }
             });
             ui.menu_button("View", |ui| {
                 ui.menu_button("Theme", |ui| {
@@ -549,7 +556,7 @@ impl Gui {
     }
 
     fn mark(&mut self, paint: &Painter, m: &Mark, size: P, turn: u8, k: f32, at: &dyn Fn(P) -> Pos2) {
-        let c = rgb(m.color);
+        let c = if m.faint { rgb(m.color).gamma_multiply(FAINT) } else { rgb(m.color) };
         let area = |a: P, b: P| Rect::from_two_pos(at(a), at(b));
         match &m.kind {
             Kind::Text { at: a, text, size: s } => {
@@ -1109,6 +1116,58 @@ impl Gui {
                         if primary(ui, &PDF, "Split").clicked() {
                             app.dialog = Dialog::None;
                             app.split(*every);
+                        }
+                        close = ui.button("Cancel").clicked();
+                    });
+                }
+                Dialog::Words(w) => {
+                    let numbers = !w.faint();
+                    ui.heading(if numbers { "Page numbers" } else { "Words across the pages" });
+                    ui.horizontal_wrapped(|ui| {
+                        let l = ui.label("Text:");
+                        ui.add(egui::TextEdit::singleline(&mut w.text).desired_width(150.0).char_limit(80)).labelled_by(l.id);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let all: &[&str] = if numbers { &["#", "- # -", "Page #", "# of ##"] } else { &["DRAFT", "COPY", "PAID", "CONFIDENTIAL"] };
+                        for t in all {
+                            if ui.selectable_label(w.text == *t, *t).clicked() {
+                                w.text = (*t).into();
+                            }
+                        }
+                    });
+                    if numbers {
+                        ui.label(RichText::new("# is the number of the page, ## how many there are.").weak());
+                        ui.horizontal_wrapped(|ui| {
+                            for (t, y) in [("Top", 0), ("Bottom", 2)] {
+                                ui.selectable_value(&mut w.place[1], y, t);
+                            }
+                            ui.separator();
+                            for (t, x) in [("Left", 0), ("Middle", 1), ("Right", 2)] {
+                                ui.selectable_value(&mut w.place[0], x, t);
+                            }
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let l = ui.label("Size:");
+                        ui.add(egui::DragValue::new(&mut w.size).range(if numbers { 6.0..=40.0 } else { 20.0..=300.0 }).max_decimals(0)).labelled_by(l.id);
+                        if numbers {
+                            let l = ui.label("Begin with:");
+                            ui.add(egui::DragValue::new(&mut w.first).range(1..=9999)).labelled_by(l.id);
+                        }
+                        let l = ui.label("Colour:");
+                        ui.color_edit_button_srgb(&mut w.color).labelled_by(l.id);
+                    });
+                    if numbers {
+                        ui.checkbox(&mut w.skip, "None on the first page");
+                    }
+                    let n = if app.chosen.is_empty() { app.pages.len() } else { app.chosen.len() };
+                    ui.label(RichText::new(if app.chosen.is_empty() { format!("On all {}.", count(n)) } else { format!("Only on the {} you chose.", count(n)) }).weak());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled_ui(!w.text.trim().is_empty(), |ui| primary(ui, &PDF, "Add")).inner.clicked() {
+                            app.dialog = Dialog::None;
+                            let n = app.words(w);
+                            app.say(format!("Added to {}", count(n)));
                         }
                         close = ui.button("Cancel").clicked();
                     });
